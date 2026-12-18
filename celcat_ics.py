@@ -85,6 +85,26 @@ def make_session() -> urllib.request.OpenerDirector:
     return opener
 
 
+def open_with_retries(
+    open_url,
+    request: urllib.request.Request,
+    *,
+    timeout: int = 60,
+    retries: int = 5,
+):
+    last_error: Exception | None = None
+    for attempt in range(retries):
+        try:
+            return open_url(request, timeout=timeout)
+        except (urllib.error.URLError, TimeoutError, OSError) as error:
+            last_error = error
+            if attempt < retries - 1:
+                time.sleep(2**attempt)
+    raise RuntimeError(
+        f"GET {request.full_url} failed after {retries} attempts: {last_error}"
+    )
+
+
 def login(base_url: str, username: str, password: str, opener) -> None:
     """Open an authenticated session against the CELCAT LDAP login.
 
@@ -93,7 +113,8 @@ def login(base_url: str, username: str, password: str, opener) -> None:
     page and sets the session cookie. Credentials are never logged and
     never appear in error messages.
     """
-    with opener.open(f"{base_url}/LdapLogin", timeout=60) as response:
+    login_page_request = urllib.request.Request(f"{base_url}/LdapLogin")
+    with open_with_retries(opener.open, login_page_request) as response:
         page = response.read().decode("utf-8", "replace")
     match = re.search(
         r'name="__RequestVerificationToken"[^>]*value="([^"]+)"', page
@@ -116,7 +137,7 @@ def login(base_url: str, username: str, password: str, opener) -> None:
             "Referer": f"{base_url}/LdapLogin",
         },
     )
-    with opener.open(request, timeout=60) as response:
+    with open_with_retries(opener.open, request) as response:
         landing = response.geturl()
         landing_page = response.read().decode("utf-8", "replace")
     if "/LdapLogin" in landing or "incorrect" in landing_page.lower():
